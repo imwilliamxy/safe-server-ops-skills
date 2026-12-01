@@ -14,6 +14,9 @@ global:
   allow_unlisted_servers: false
   # Local staging root boundary for dynamic rsync on default_open servers
   unlisted_staging_root: "/var/tmp/sshops-staging"
+  # Optional per-server total push limit in MiB. Other default_open servers use 50 MiB.
+  # dynamic_rsync_limits_mb:
+  #   your-server-alias: 300
   # Set to "yes" in production (pre-populate known_hosts for sshops).
   # May be set to "accept-new" only during initial controlled onboarding.
   strict_host_key_checking: "yes"

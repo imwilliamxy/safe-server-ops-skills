@@ -120,14 +120,19 @@ fi
 if [[ "$SKIP_LAUNCHD" -eq 0 ]]; then
     echo "==> Step 7/7: Register & start launchd daemon com.local.safe-server-opsd"
     PLIST_DST="/Library/LaunchDaemons/com.local.safe-server-opsd.plist"
+    if launchctl print system/com.local.safe-server-opsd >/dev/null 2>&1; then
+        launchctl bootout system/com.local.safe-server-opsd >/dev/null 2>&1 || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if ! launchctl print system/com.local.safe-server-opsd >/dev/null 2>&1; then
+                break
+            fi
+            sleep 0.5
+        done
+    fi
     cp "${SCRIPT_DIR}/com.local.safe-server-opsd.plist" "$PLIST_DST"
     chown root:wheel "$PLIST_DST"
     chmod 644 "$PLIST_DST"
-    if launchctl print system/com.local.safe-server-opsd >/dev/null 2>&1; then
-        launchctl kickstart -k system/com.local.safe-server-opsd
-    else
-        launchctl bootstrap system "$PLIST_DST"
-    fi
+    launchctl bootstrap system "$PLIST_DST"
     sleep 1
     if [[ -S /var/run/sshops/ops.sock && -S /var/run/sshops/admin.sock ]]; then
         echo "  opsd is running and listening on /var/run/sshops/{ops,admin}.sock"

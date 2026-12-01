@@ -633,7 +633,7 @@ pub fn rsync_preview_dynamic(
         allow_delete,
         max_delete_files: 20,
         max_files: 300,
-        max_size_mb: 50,
+        max_size_mb: policy.global_cfg.dynamic_rsync_max_size_mb(server),
         exclude_file: None,
     };
     preview_with_spec(policy, profiles, ssh, redactor, planner, spec)

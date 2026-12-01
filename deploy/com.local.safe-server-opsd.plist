@@ -5,23 +5,28 @@
     <key>Label</key>
     <string>com.local.safe-server-opsd</string>
 
-    <key>UserName</key>
-    <string>sshops</string>
-
-    <key>GroupName</key>
-    <string>opsclients</string>
-
     <key>EnvironmentVariables</key>
     <dict>
         <key>HOME</key>
         <string>/Users/sshops</string>
+        <key>USER</key>
+        <string>sshops</string>
+        <key>LOGNAME</key>
+        <string>sshops</string>
     </dict>
 
+    <!--
+      macOS clears /var/run on every reboot, so /var/run/sshops must be recreated
+      before dropping privileges. The root shell only verifies /var/run/sshops is
+      not a symlink, recreates it with 0750 sshops:opsclients, and immediately
+      execs chroot to permanently drop UID/GID/supplementary groups before opening
+      log files or executing opsd.
+    -->
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/sshops/.local/bin/opsd</string>
-        <string>--config</string>
-        <string>/Users/sshops/.local/config/opsd/opsd.conf</string>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>set -e; [ ! -L /var/run/sshops ]; /usr/bin/install -d -m 750 -o sshops -g opsclients /var/run/sshops; exec /usr/sbin/chroot -u sshops -g opsclients -G opsclients / /bin/sh -c 'mkdir -p /Users/sshops/.local/state/opsd &amp;&amp; exec /Users/sshops/.local/bin/opsd --config /Users/sshops/.local/config/opsd/opsd.conf &gt;&gt;/Users/sshops/.local/state/opsd/opsd.stdout.log 2&gt;&gt;/Users/sshops/.local/state/opsd/opsd.stderr.log'</string>
     </array>
 
     <key>RunAtLoad</key>
@@ -32,11 +37,5 @@
 
     <key>Umask</key>
     <integer>63</integer>
-
-    <key>StandardOutPath</key>
-    <string>/Users/sshops/.local/state/opsd/opsd.stdout.log</string>
-
-    <key>StandardErrorPath</key>
-    <string>/Users/sshops/.local/state/opsd/opsd.stderr.log</string>
 </dict>
 </plist>

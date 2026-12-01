@@ -823,7 +823,8 @@ fn test_allow_unlisted_servers_default_open_and_exec_approval() {
         &env_file,
         format!(
             "[locked-srv]\nHOST=198.51.100.10\nUSER=locked_user\nPORT=22\nKEY_FILE={0}\n\n\
-             [open-srv]\nHOST=198.51.100.20\nUSER=open_user\nPORT=22\nKEY_FILE={0}\n",
+             [open-srv]\nHOST=198.51.100.20\nUSER=open_user\nPORT=22\nKEY_FILE={0}\n\n\
+             [default-srv]\nHOST=198.51.100.30\nUSER=default_user\nPORT=22\nKEY_FILE={0}\n",
             key.display()
         ),
     )
@@ -838,6 +839,8 @@ global:
   gate_mode: false
   allow_unlisted_servers: true
   unlisted_staging_root: {}
+  dynamic_rsync_limits_mb:
+    open-srv: 300
   strict_host_key_checking: "yes"
 
 servers:
@@ -971,6 +974,9 @@ servers:
     );
     assert_eq!(bad_sync["ok"], false);
 
+    const MIB: u64 = 1024 * 1024;
+    let artifact = fs::File::create(app_stage.join("release.tar")).unwrap();
+    artifact.set_len(50 * MIB + 1).unwrap();
     let ok_sync = engine.handle_client_request(
         "rsync.preview",
         &json!({
@@ -979,11 +985,40 @@ servers:
             "remote": "/var/www/app"
         }),
     );
-    assert_eq!(ok_sync["ok"], true);
+    assert_eq!(ok_sync["ok"], true, "{ok_sync}");
     let rtok = ok_sync["data"]["plan_token"].as_str().unwrap().to_string();
     engine.handle_admin_request("admin.approve", &json!({ "plan_token": rtok, "actor": "human:bob" }));
     let rapp = engine.handle_client_request("rsync.apply", &json!({ "plan_token": rtok }));
     assert_eq!(rapp["ok"], true);
+
+    let default_sync = engine.handle_client_request(
+        "rsync.preview",
+        &json!({ "server": "default-srv", "local": "my-app", "remote": "/var/www/app" }),
+    );
+    assert_eq!(default_sync["ok"], false);
+    assert!(default_sync["error"]
+        .as_str()
+        .unwrap()
+        .contains("max_size_mb limit (50 MiB)"));
+
+    artifact.set_len(300 * MIB + 1).unwrap();
+    let too_large = engine.handle_client_request(
+        "rsync.preview",
+        &json!({ "server": "open-srv", "local": "my-app", "remote": "/var/www/app" }),
+    );
+    assert_eq!(too_large["ok"], false);
+    assert!(too_large["error"]
+        .as_str()
+        .unwrap()
+        .contains("max_size_mb limit (300 MiB)"));
+    assert_eq!(
+        caps["data"]["servers"]["open-srv"]["dynamic_rsync_max_size_mb"],
+        300
+    );
+    assert_eq!(
+        caps["data"]["servers"]["default-srv"]["dynamic_rsync_max_size_mb"],
+        50
+    );
 
     // 7. open-srv direct config read/plan/apply works in gate_mode=false with secret masking
     let cread = engine.handle_client_request(

@@ -362,6 +362,16 @@ sudo ./deploy/3-install.sh <username>
 sudo launchctl kickstart -k system/com.local.safe-server-opsd
 ```
 
+若 `deploy/com.local.safe-server-opsd.plist` 本身有更新（例如升级启动配置以在 macOS 重启后自动重建 `/var/run/sshops`），需先 `bootout` 再重新 `bootstrap`（仅 `kickstart` 不会重载已变更的 plist）：
+
+```bash
+sudo launchctl bootout system/com.local.safe-server-opsd || true
+sudo cp deploy/com.local.safe-server-opsd.plist /Library/LaunchDaemons/
+sudo chown root:wheel /Library/LaunchDaemons/com.local.safe-server-opsd.plist
+sudo chmod 644 /Library/LaunchDaemons/com.local.safe-server-opsd.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.local.safe-server-opsd.plist
+```
+
 ### 2. 修改 `opsd.conf` / `policy.yaml` / `.ssh-servers.env` 后重载
 
 ```bash
@@ -384,7 +394,8 @@ sudo tail -n 50 /Users/sshops/.local/state/opsd/audit.jsonl
   * 原因：当前终端尚未加载新加入的 `opsclients` 组。
   * 解决：新开一个终端窗口，运行 `id` 确认包含 `opsclients`，并检查 `ls -l /var/run/sshops/ops.sock` 属组为 `opsclients`、权限为 `srw-rw----`。
 * **`Socket not found at '/var/run/sshops/ops.sock'`**
-  * 原因：`opsd` 启动报错（常见为 `policy.yaml` 语法错、私钥不存在或权限校验未通过）。
+  * 原因 1：macOS 重启会清空 `/var/run`，若使用的是旧版 `com.local.safe-server-opsd.plist`，`sshops` 无权自行重建 `/var/run/sshops`。请按上方「更新 plist」步骤重新安装最新 `com.local.safe-server-opsd.plist`（启动前会自动重建 `/var/run/sshops` 并立即降权到 `sshops:opsclients`）。
+  * 原因 2：`opsd` 启动报错（常见为 `policy.yaml` 语法错、私钥不存在或权限校验未通过）。
   * 解决：查看 `sudo cat /Users/sshops/.local/state/opsd/opsd.stderr.log`。
 * **`Host key verification failed`**
   * 原因：目标服务器指纹尚未写入 `/Users/sshops/.ssh/known_hosts`。

@@ -365,6 +365,16 @@ sudo ./deploy/3-install.sh <username>
 sudo launchctl kickstart -k system/com.local.safe-server-opsd
 ```
 
+If `deploy/com.local.safe-server-opsd.plist` itself changed (for example, to recreate `/var/run/sshops` automatically after macOS reboots), `bootout` and `bootstrap` the plist again (`kickstart` alone does not reload modified plist definitions):
+
+```bash
+sudo launchctl bootout system/com.local.safe-server-opsd || true
+sudo cp deploy/com.local.safe-server-opsd.plist /Library/LaunchDaemons/
+sudo chown root:wheel /Library/LaunchDaemons/com.local.safe-server-opsd.plist
+sudo chmod 644 /Library/LaunchDaemons/com.local.safe-server-opsd.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.local.safe-server-opsd.plist
+```
+
 ### 2. Reload after editing `opsd.conf`, `policy.yaml`, or `.ssh-servers.env`
 
 ```bash
@@ -387,7 +397,8 @@ sudo tail -n 50 /Users/sshops/.local/state/opsd/audit.jsonl
   * The current terminal session has yet to pick up the new `opsclients` group membership.
   * Open a new terminal window and run `id` to confirm that `opsclients` appears. Run `ls -l /var/run/sshops/ops.sock` and confirm that the group is `opsclients` and the mode is `srw-rw----`.
 * **`Socket not found at '/var/run/sshops/ops.sock'`**
-  * `opsd` failed to start. Common causes include a syntax error in `policy.yaml`, a missing private key, or a failed permissions check.
+  * On macOS, `/var/run` is cleared on reboot. If an older `com.local.safe-server-opsd.plist` is installed, `sshops` cannot recreate `/var/run/sshops`. Reinstall the updated `deploy/com.local.safe-server-opsd.plist` using the `bootout` + `bootstrap` steps above so `/var/run/sshops` is recreated before privileges are dropped to `sshops:opsclients`.
+  * Otherwise, `opsd` failed to start. Common causes include a syntax error in `policy.yaml`, a missing private key, or a failed permissions check.
   * Inspect the error log with `sudo cat /Users/sshops/.local/state/opsd/opsd.stderr.log`.
 * **`Host key verification failed`**
   * The target server's host key is missing from `/Users/sshops/.ssh/known_hosts`.

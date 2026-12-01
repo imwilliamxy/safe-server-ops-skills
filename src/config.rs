@@ -144,6 +144,7 @@ pub struct GlobalPolicy {
     pub gate_mode: bool,
     pub allow_unlisted_servers: bool,
     pub unlisted_staging_root: PathBuf,
+    pub dynamic_rsync_limits_mb: BTreeMap<String, u64>,
     pub strict_host_key_checking: String,
     pub known_hosts_file: Option<PathBuf>,
     pub global_excludes: Vec<String>,
@@ -158,10 +159,20 @@ impl Default for GlobalPolicy {
             gate_mode: true,
             allow_unlisted_servers: false,
             unlisted_staging_root: PathBuf::from("/var/tmp/sshops-staging"),
+            dynamic_rsync_limits_mb: BTreeMap::new(),
             strict_host_key_checking: "yes".to_string(),
             known_hosts_file: None,
             global_excludes: default_global_excludes(),
         }
+    }
+}
+
+impl GlobalPolicy {
+    pub fn dynamic_rsync_max_size_mb(&self, server: &str) -> u64 {
+        self.dynamic_rsync_limits_mb
+            .get(server)
+            .copied()
+            .unwrap_or(50)
     }
 }
 
@@ -561,6 +572,8 @@ struct RawGlobal {
     gate_mode: Option<bool>,
     allow_unlisted_servers: Option<bool>,
     unlisted_staging_root: Option<String>,
+    #[serde(default)]
+    dynamic_rsync_limits_mb: BTreeMap<String, u64>,
     strict_host_key_checking: Option<String>,
     known_hosts_file: Option<String>,
     global_excludes: Option<Vec<String>>,
@@ -692,6 +705,18 @@ pub fn load_policy(
         _ => PathBuf::from("/var/tmp/sshops-staging"),
     };
 
+    let dynamic_rsync_limits_mb = root.global.dynamic_rsync_limits_mb;
+    for alias in dynamic_rsync_limits_mb.keys() {
+        validate_alias(alias, "dynamic_rsync_limits_mb server alias")?;
+        if let Some(known) = known_servers {
+            if !known.contains(alias) {
+                return Err(format!(
+                    "global.dynamic_rsync_limits_mb references unknown server alias '{alias}'."
+                ));
+            }
+        }
+    }
+
     let global_cfg = GlobalPolicy {
         plan_ttl_seconds,
         max_output_bytes,
@@ -699,6 +724,7 @@ pub fn load_policy(
         gate_mode: root.global.gate_mode.unwrap_or(true),
         allow_unlisted_servers: root.global.allow_unlisted_servers.unwrap_or(false),
         unlisted_staging_root,
+        dynamic_rsync_limits_mb,
         strict_host_key_checking: shkc,
         known_hosts_file,
         global_excludes: root

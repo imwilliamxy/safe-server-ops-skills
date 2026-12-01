@@ -580,6 +580,7 @@ impl OpsEngine {
                         "docker_targets": "*",
                         "configs": "any safe absolute path",
                         "sync_targets": "dynamic (--local inside unlisted_staging_root, --remote any safe absolute path)",
+                        "dynamic_rsync_max_size_mb": rt.policy.global_cfg.dynamic_rsync_max_size_mb(alias),
                     }),
                 );
             }
