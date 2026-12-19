@@ -5,28 +5,50 @@
     <key>Label</key>
     <string>com.local.safe-server-opsd</string>
 
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>HOME</key>
-        <string>/Users/sshops</string>
-        <key>USER</key>
-        <string>sshops</string>
-        <key>LOGNAME</key>
-        <string>sshops</string>
-    </dict>
-
     <!--
-      macOS clears /var/run on every reboot, so /var/run/sshops must be recreated
-      before dropping privileges. The root shell only verifies /var/run/sshops is
-      not a symlink, recreates it with 0750 sshops:opsclients, and immediately
-      execs chroot to permanently drop UID/GID/supplementary groups before opening
-      log files or executing opsd.
+      One system job. Start with a clean environment and no Ruby startup hooks.
+      Only the runtime directory needs root. Drop all privileges before touching
+      the isolated home, then replace this process so launchd supervises opsd.
     -->
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/sh</string>
-        <string>-c</string>
-        <string>set -e; [ ! -L /var/run/sshops ]; /usr/bin/install -d -m 750 -o sshops -g opsclients /var/run/sshops; exec /usr/sbin/chroot -u sshops -g opsclients -G opsclients / /bin/sh -c 'mkdir -p /Users/sshops/.local/state/opsd &amp;&amp; exec /Users/sshops/.local/bin/opsd --config /Users/sshops/.local/config/opsd/opsd.conf &gt;&gt;/Users/sshops/.local/state/opsd/opsd.stdout.log 2&gt;&gt;/Users/sshops/.local/state/opsd/opsd.stderr.log'</string>
+        <string>/usr/bin/env</string>
+        <string>-i</string>
+        <string>/usr/bin/ruby</string>
+        <string>--disable=all</string>
+        <string>-e</string>
+        <string><![CDATA[
+uid = Process::UID.from_name("sshops")
+gid = Process::GID.from_name("opsclients")
+abort "Invalid service identity" unless uid > 0 && gid > 0
+
+run = "/var/run/sshops"
+begin
+  Dir.mkdir(run, 0700)
+rescue Errno::EEXIST
+  # Validate the open directory itself, including on a normal restart.
+end
+File.open(run, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |dir|
+  abort "Invalid socket directory" unless dir.stat.directory?
+  dir.chown(uid, gid)
+  dir.chmod(0750)
+end
+
+Process.groups = [gid]
+Process::Sys.setgid(gid)
+Process::Sys.setuid(uid)
+abort "Failed to drop privileges" unless Process.uid == uid && Process.euid == uid &&
+                                         Process.gid == gid && Process.egid == gid
+
+home = "/Users/sshops"
+ENV.replace("HOME" => home, "USER" => "sshops", "LOGNAME" => "sshops",
+            "PATH" => "/usr/bin:/bin:/usr/sbin:/sbin")
+logs = "#{home}/.local/state/opsd"
+system("/bin/mkdir", "-p", logs) or abort "Cannot create log directory"
+exec("#{home}/.local/bin/opsd", "--config", "#{home}/.local/config/opsd/opsd.conf",
+     out: ["#{logs}/opsd.stdout.log", "a", 0600],
+     err: ["#{logs}/opsd.stderr.log", "a", 0600])
+        ]]></string>
     </array>
 
     <key>RunAtLoad</key>

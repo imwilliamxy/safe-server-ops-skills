@@ -12,7 +12,7 @@ This guide walks through a fresh installation with zero runtime dependencies bey
 
 ## Prerequisites
 
-* **Runtime on the target Mac** requires only the `ssh` and `rsync` tools bundled with macOS. Python, `uv`, virtual environments, and Rust are unnecessary.
+* **The target Mac** needs the system `ssh` and `rsync` tools. Automatic startup also uses `/usr/bin/ruby` without any gems. The installer checks for system Ruby and validates the startup code before replacing the plist.
 * **Building from source** requires the Rust toolchain (`cargo` and `rustc`) on the build machine. To install the three prebuilt executables on another Mac of the same architecture without a toolchain, follow Option B below.
 * **Linux production servers** require `sudo` or `root` access to create the restricted `ai-ops` account and install the gate scripts.
 
@@ -292,20 +292,17 @@ sudo chmod 600 /home/ai-ops/.ssh/authorized_keys
 
 ### Step 7. Set up automatic startup with `launchd` and install the skill
 
-Return to your local macOS terminal.
+Install [one system plist](../deploy/com.local.safe-server-opsd.plist). On every start, its inline program creates or repairs `/var/run/sshops` as root (owner `sshops:opsclients`, mode `0750`). It rejects symlinks and non-directories. It resets supplementary groups and permanently switches to `sshops:opsclients` before opening logs and calling `exec`. The PID stays the same so `launchd` supervises `opsd` directly.
 
 ```bash
 cd /path/to/safe-server-ops-skill
 
-# 1. Register and start the opsd daemon, which runs as sshops
-sudo cp deploy/com.local.safe-server-opsd.plist /Library/LaunchDaemons/
-sudo chown root:wheel /Library/LaunchDaemons/com.local.safe-server-opsd.plist
-sudo chmod 644 /Library/LaunchDaemons/com.local.safe-server-opsd.plist
-sudo launchctl bootstrap system /Library/LaunchDaemons/com.local.safe-server-opsd.plist
-
-# 2. Check the daemon status
-sudo launchctl print system/com.local.safe-server-opsd | head -n 25
+sudo ./deploy/0-bootstrap-macos.sh --launchd-only
+launchctl print system/com.local.safe-server-opsd | grep -E 'state =|pid =|runs =|last exit'
+opsctl capabilities
 ```
+
+The installer checks the process identity and both Unix sockets. Repeat the last two commands after the next reboot. Look for a main state of `running`, a stable PID, and a successful list of logical IDs.
 
 Install the progressive skill. The commands below use Antigravity. For another agent, symlink the skill into that agent's skills directory.
 
@@ -365,14 +362,11 @@ sudo ./deploy/3-install.sh <username>
 sudo launchctl kickstart -k system/com.local.safe-server-opsd
 ```
 
-If `deploy/com.local.safe-server-opsd.plist` itself changed (for example, to recreate `/var/run/sshops` automatically after macOS reboots), `bootout` and `bootstrap` the plist again (`kickstart` alone does not reload modified plist definitions):
+For a plist-only upgrade, skip the build and binary installation above. The following command replaces the plist and runs `bootout` and `bootstrap`. It preserves accounts, keys, configuration and binaries. Restarting the daemon clears pending in-memory plans. Running `kickstart` alone would reuse the old startup command.
 
 ```bash
-sudo launchctl bootout system/com.local.safe-server-opsd || true
-sudo cp deploy/com.local.safe-server-opsd.plist /Library/LaunchDaemons/
-sudo chown root:wheel /Library/LaunchDaemons/com.local.safe-server-opsd.plist
-sudo chmod 644 /Library/LaunchDaemons/com.local.safe-server-opsd.plist
-sudo launchctl bootstrap system /Library/LaunchDaemons/com.local.safe-server-opsd.plist
+sudo ./deploy/0-bootstrap-macos.sh --launchd-only
+opsctl capabilities
 ```
 
 ### 2. Reload after editing `opsd.conf`, `policy.yaml`, or `.ssh-servers.env`
@@ -397,7 +391,7 @@ sudo tail -n 50 /Users/sshops/.local/state/opsd/audit.jsonl
   * The current terminal session has yet to pick up the new `opsclients` group membership.
   * Open a new terminal window and run `id` to confirm that `opsclients` appears. Run `ls -l /var/run/sshops/ops.sock` and confirm that the group is `opsclients` and the mode is `srw-rw----`.
 * **`Socket not found at '/var/run/sshops/ops.sock'`**
-  * On macOS, `/var/run` is cleared on reboot. If an older `com.local.safe-server-opsd.plist` is installed, `sshops` cannot recreate `/var/run/sshops`. Reinstall the updated `deploy/com.local.safe-server-opsd.plist` using the `bootout` + `bootstrap` steps above so `/var/run/sshops` is recreated before privileges are dropped to `sshops:opsclients`.
+  * After a reboot, `/var/run/sshops` can be missing. Older jobs that start directly as `sshops` cannot recreate it. Another version used `chroot` to drop privileges. If the system log shows `not allowed in chroot` with `OS_REASON_EXEC`, macOS stopped the launcher before it reached `opsd`. Use the `--launchd-only` upgrade above in either case.
   * Otherwise, `opsd` failed to start. Common causes include a syntax error in `policy.yaml`, a missing private key, or a failed permissions check.
   * Inspect the error log with `sudo cat /Users/sshops/.local/state/opsd/opsd.stderr.log`.
 * **`Host key verification failed`**
