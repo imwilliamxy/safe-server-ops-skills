@@ -14,8 +14,10 @@ usage() {
     cat <<'EOF'
 Usage:
   sudo ./deploy/0-bootstrap-macos.sh [options] [daily_username]
+  sudo ./deploy/0-bootstrap-macos.sh --launchd-only
 
 Options:
+  --launchd-only   Only install, reload and check the single opsd LaunchDaemon
   --skip-launchd   Do not install/start the launchd service yet
   --skip-skill     Do not symlink the Skill into ~/.gemini/config/skills/safe-server-ops
   -h, --help       Show this help message
@@ -23,11 +25,13 @@ EOF
 }
 
 SKIP_LAUNCHD=0
+LAUNCHD_ONLY=0
 SKIP_SKILL=0
 DAILY_USER=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --launchd-only) LAUNCHD_ONLY=1; shift ;;
         --skip-launchd) SKIP_LAUNCHD=1; shift ;;
         --skip-skill) SKIP_SKILL=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -36,9 +40,76 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
-    echo "ERROR: Please run with sudo: sudo $0 [your_daily_username]" >&2
+if [[ "$LAUNCHD_ONLY" == 1 && ( "$SKIP_LAUNCHD" == 1 || "$SKIP_SKILL" == 1 || -n "$DAILY_USER" ) ]]; then
+    echo "ERROR: Use --launchd-only on its own." >&2
     exit 1
+fi
+
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+    echo "ERROR: Please run this script with sudo." >&2
+    usage >&2
+    exit 1
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+install_launchd() {
+    local PATH=/usr/bin:/bin:/usr/sbin:/sbin
+    local label=com.local.safe-server-opsd
+    local src="$SCRIPT_DIR/$label.plist" dst="/Library/LaunchDaemons/$label.plist"
+    local job="system/$label" run=/var/run/sshops
+    local program uid gid pid previous="" i
+
+    # Preflight before replacing a working job. Only use system tools here.
+    plutil -lint "$src"
+    if [[ ! -x /usr/bin/ruby ]]; then
+        echo "ERROR: The launchd job requires macOS system Ruby at /usr/bin/ruby." >&2
+        return 1
+    fi
+    program=$(plutil -extract ProgramArguments.5 raw -o - "$src")
+    /usr/bin/env -i /usr/bin/ruby --disable=all -c -e "$program"
+    uid=$(id -u sshops)
+    gid=$(dscl . -read /Groups/opsclients PrimaryGroupID | awk '{print $2}')
+    if [[ ! "$uid" =~ ^[1-9][0-9]*$ || ! "$gid" =~ ^[1-9][0-9]*$ ||
+          -L "$dst" || -d "$dst" || -L "$run" || ( -e "$run" && ! -d "$run" ) ]]; then
+        echo "ERROR: Invalid service identity, plist destination or socket directory." >&2
+        return 1
+    fi
+
+    install -o root -g wheel -m 644 "$src" "$dst"
+    if launchctl print "$job" >/dev/null 2>&1; then
+        launchctl bootout "$job"
+        for ((i=0; i<40; i++)); do
+            if ! launchctl print "$job" >/dev/null 2>&1; then break; fi
+            sleep 0.25
+        done
+        if launchctl print "$job" >/dev/null 2>&1; then
+            echo "ERROR: Timed out unloading $job." >&2
+            return 1
+        fi
+    fi
+    launchctl bootstrap system "$dst"
+
+    # Check the live process and its two bound Unix sockets, including custom paths.
+    for ((i=0; i<30; i++)); do
+        sleep 0.5
+        pid=$(launchctl print "$job" | awk '$1 == "pid" && $2 == "=" {print $3}')
+        if [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" == "$previous" ]] &&
+           ps -p "$pid" -o uid=,gid=,ucomm= |
+               awk -v uid="$uid" -v gid="$gid" '$1 == uid && $2 == gid && $3 == "opsd" {ok=1} END {exit !ok}' &&
+           lsof -nP -a -p "$pid" -U -Fn | awk '/^n\// {n++} END {exit n < 2}'; then
+            echo "  opsd (PID $pid, sshops:opsclients) is running with both sockets."
+            return 0
+        fi
+        previous=$pid
+    done
+    echo "ERROR: opsd did not become ready. Inspect 'sudo launchctl print $job' and opsd.stderr.log." >&2
+    return 1
+}
+
+if [[ "$LAUNCHD_ONLY" == 1 ]]; then
+    install_launchd
+    exit 0
 fi
 
 if [[ -z "$DAILY_USER" ]]; then
@@ -50,7 +121,6 @@ if [[ -z "$DAILY_USER" || "$DAILY_USER" == "root" ]]; then
     exit 1
 fi
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 OPS_USER="sshops"
 OPS_GROUP="opsclients"
@@ -119,26 +189,7 @@ fi
 
 if [[ "$SKIP_LAUNCHD" -eq 0 ]]; then
     echo "==> Step 7/7: Register & start launchd daemon com.local.safe-server-opsd"
-    PLIST_DST="/Library/LaunchDaemons/com.local.safe-server-opsd.plist"
-    if launchctl print system/com.local.safe-server-opsd >/dev/null 2>&1; then
-        launchctl bootout system/com.local.safe-server-opsd >/dev/null 2>&1 || true
-        for _ in 1 2 3 4 5 6 7 8 9 10; do
-            if ! launchctl print system/com.local.safe-server-opsd >/dev/null 2>&1; then
-                break
-            fi
-            sleep 0.5
-        done
-    fi
-    cp "${SCRIPT_DIR}/com.local.safe-server-opsd.plist" "$PLIST_DST"
-    chown root:wheel "$PLIST_DST"
-    chmod 644 "$PLIST_DST"
-    launchctl bootstrap system "$PLIST_DST"
-    sleep 1
-    if [[ -S /var/run/sshops/ops.sock && -S /var/run/sshops/admin.sock ]]; then
-        echo "  opsd is running and listening on /var/run/sshops/{ops,admin}.sock"
-    else
-        echo "  WARNING: sockets not found yet; inspect: sudo tail -n 30 ${OPS_HOME}/.local/state/opsd/opsd.stderr.log" >&2
-    fi
+    install_launchd
 else
     echo "==> Step 7/7: Skipped launchd setup (--skip-launchd)"
 fi

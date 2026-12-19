@@ -40,6 +40,8 @@ cargo build --release
 ./target/release/ops-approve --help
 ```
 
+在安装了 Docker 的 Mac 上，可运行 `./tests/macos_launchd.sh`，在临时容器中测试目录创建、降权和异常处理。测试不会改动本机已安装的服务。
+
 ## 快速过渡体验（本机单用户启动）
 
 ```bash
@@ -69,6 +71,8 @@ cargo build --release
 sudo ./deploy/0-bootstrap-macos.sh <username>
 sudo ./deploy/4-add-server.sh --import-ssh-login --key-mode ai
 ```
+
+已有安装可以用 `sudo ./deploy/0-bootstrap-macos.sh --launchd-only` 单独更新一份系统 plist 并重启 `opsd`。内嵌启动代码使用 macOS 自带的 `/usr/bin/ruby`。
 
 ## 在其他 AI Agent 中安装本 Skill
 

@@ -1,6 +1,6 @@
 # `safe-server-ops-skill` 详细部署与安装指南（v0.2.0 Rust 单二进制 / macOS 隔离版）
 
-本文档提供从零搭建 **零运行时依赖（Rust 原生单文件二进制）+ OS 级凭据隔离（`sshops` 独立用户）+ 生产服务器纵深防御 + 渐进式 Skill** 的完整可复制操作步骤。
+本文档介绍如何安装三个 Rust 原生程序、用独立的 `sshops` 账号隔离凭据、加固生产服务器并启用渐进式 Skill。
 
 > **约定**：下文命令中的 `<username>` 请替换为你本机日常登录的 macOS 用户名（例如 `john`）。  
 > 为保障系统安全，所有涉及 `sudo` 的步骤均需由你本人在终端执行。
@@ -9,7 +9,7 @@
 
 ## 前置条件
 
-* **运行期（目标 Mac 宿主机）**：**无需安装 Python、无需 `uv`、无需虚拟环境、也无需 Rust**；仅需 macOS 自带的 `ssh` 与 `rsync`。
+* **目标 Mac** 使用系统自带的 `ssh` 和 `rsync`。开机启动还需要 `/usr/bin/ruby`，无需安装 Gem、Python 或 Rust。安装脚本会在替换 plist 前检查系统 Ruby 和启动代码。
 * **编译期（仅源码构建机器需要）**：已安装 Rust 工具链（`cargo` / `rustc`）。若把编好的 3 个单文件二进制拷贝到其他同架构 Mac，目标机可直接按下方「方式 B」零依赖安装。
 * **生产服务器（Linux）**：拥有 `sudo` / `root` 权限用于创建受限运维账号 `ai-ops` 与安装门控脚本。
 
@@ -289,20 +289,17 @@ sudo chmod 600 /home/ai-ops/.ssh/authorized_keys
 
 ### 第 7 步：注册 `launchd` 开机自启并安装 Skill
 
-回到本机 macOS 终端：
+只需安装[一份系统 plist](../deploy/com.local.safe-server-opsd.plist)。每次启动时，内嵌程序先以 root 创建或修正 `/var/run/sshops`（`sshops:opsclients`，权限 `0750`），遇到符号链接或非目录就停止。随后它重设附加组，永久切换到 `sshops:opsclients`，再打开日志并用 `exec` 启动 `opsd`。整个过程沿用同一个 PID，`launchd` 直接监管 `opsd`。
 
 ```bash
 cd /path/to/safe-server-ops-skill
 
-# 1. 注册并启动 opsd 后台守护进程（以 sshops 身份运行）
-sudo cp deploy/com.local.safe-server-opsd.plist /Library/LaunchDaemons/
-sudo chown root:wheel /Library/LaunchDaemons/com.local.safe-server-opsd.plist
-sudo chmod 644 /Library/LaunchDaemons/com.local.safe-server-opsd.plist
-sudo launchctl bootstrap system /Library/LaunchDaemons/com.local.safe-server-opsd.plist
-
-# 2. 检查守护进程启动状态
-sudo launchctl print system/com.local.safe-server-opsd | head -n 25
+sudo ./deploy/0-bootstrap-macos.sh --launchd-only
+launchctl print system/com.local.safe-server-opsd | grep -E 'state =|pid =|runs =|last exit'
+opsctl capabilities
 ```
+
+安装脚本会核对进程身份和两个 Unix Socket。可在下次重启后再执行最后两条命令，确认主状态为 `running`、PID 稳定且客户端能列出逻辑代号。
 
 安装渐进式 Skill（以 Antigravity 为例；如使用其他 Agent，软链至对应 skills 目录即可）：
 
@@ -362,14 +359,11 @@ sudo ./deploy/3-install.sh <username>
 sudo launchctl kickstart -k system/com.local.safe-server-opsd
 ```
 
-若 `deploy/com.local.safe-server-opsd.plist` 本身有更新（例如升级启动配置以在 macOS 重启后自动重建 `/var/run/sshops`），需先 `bootout` 再重新 `bootstrap`（仅 `kickstart` 不会重载已变更的 plist）：
+若只更新 plist，可跳过上面的编译和二进制安装步骤。以下命令会替换 plist，用 `bootout` 和 `bootstrap` 重载服务，保留账号、密钥、配置和程序。重启服务会清除内存中尚未执行的审批计划。单独执行 `kickstart` 会沿用旧的启动命令。
 
 ```bash
-sudo launchctl bootout system/com.local.safe-server-opsd || true
-sudo cp deploy/com.local.safe-server-opsd.plist /Library/LaunchDaemons/
-sudo chown root:wheel /Library/LaunchDaemons/com.local.safe-server-opsd.plist
-sudo chmod 644 /Library/LaunchDaemons/com.local.safe-server-opsd.plist
-sudo launchctl bootstrap system /Library/LaunchDaemons/com.local.safe-server-opsd.plist
+sudo ./deploy/0-bootstrap-macos.sh --launchd-only
+opsctl capabilities
 ```
 
 ### 2. 修改 `opsd.conf` / `policy.yaml` / `.ssh-servers.env` 后重载
@@ -394,9 +388,8 @@ sudo tail -n 50 /Users/sshops/.local/state/opsd/audit.jsonl
   * 原因：当前终端尚未加载新加入的 `opsclients` 组。
   * 解决：新开一个终端窗口，运行 `id` 确认包含 `opsclients`，并检查 `ls -l /var/run/sshops/ops.sock` 属组为 `opsclients`、权限为 `srw-rw----`。
 * **`Socket not found at '/var/run/sshops/ops.sock'`**
-  * 原因 1：macOS 重启会清空 `/var/run`，若使用的是旧版 `com.local.safe-server-opsd.plist`，`sshops` 无权自行重建 `/var/run/sshops`。请按上方「更新 plist」步骤重新安装最新 `com.local.safe-server-opsd.plist`（启动前会自动重建 `/var/run/sshops` 并立即降权到 `sshops:opsclients`）。
-  * 原因 2：`opsd` 启动报错（常见为 `policy.yaml` 语法错、私钥不存在或权限校验未通过）。
-  * 解决：查看 `sudo cat /Users/sshops/.local/state/opsd/opsd.stderr.log`。
+  * 重启后 `/var/run/sshops` 可能消失，旧版直接以 `sshops` 启动时无权重建它。另一版用 `chroot` 降权，若系统日志出现 `not allowed in chroot` 和 `OS_REASON_EXEC`，系统在执行 `opsd` 前就终止了启动命令。这两种情况都可用上面的 `--launchd-only` 命令更新。
+  * 如果已经执行到 `opsd`，请用 `sudo tail -n 50 /Users/sshops/.local/state/opsd/opsd.stderr.log` 检查策略语法、密钥路径和文件权限。
 * **`Host key verification failed`**
   * 原因：目标服务器指纹尚未写入 `/Users/sshops/.ssh/known_hosts`。
   * 解决：重新执行第 4 步的 `ssh-keyscan` 命令写入并核对指纹。

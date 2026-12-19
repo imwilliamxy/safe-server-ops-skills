@@ -46,6 +46,10 @@ install -d -m 700 -o "$OPS_USER" -g "$OPS_GROUP" \
     "${OPS_HOME}/.local/state" \
     "${OPS_HOME}/.local/state/opsd"
 
+if [[ -L /var/run/sshops ]]; then
+    echo "ERROR: Refusing a symlink at /var/run/sshops." >&2
+    exit 1
+fi
 install -d -m 750 -o "$OPS_USER" -g "$OPS_GROUP" /var/run/sshops
 install -d -m 750 -o "$DAILY_USER" -g "$OPS_GROUP" /var/tmp/sshops-staging
 
@@ -65,8 +69,7 @@ cat <<EOF
      -> ${OPS_HOME}/.local/bin/{opsd,ops-approve} (isolated to ${OPS_USER})
      -> /Users/${DAILY_USER}/.local/bin/opsctl    (credential-less CLI for daily user & AI)
   5. Load launchd daemon:
-       sudo cp deploy/com.local.safe-server-opsd.plist /Library/LaunchDaemons/
-       sudo launchctl bootstrap system /Library/LaunchDaemons/com.local.safe-server-opsd.plist
+       sudo ./deploy/0-bootstrap-macos.sh --launchd-only
   6. Approve plans safely with Touch ID / password (NEVER configure NOPASSWD):
        sudo -u ${OPS_USER} ${OPS_HOME}/.local/bin/ops-approve --list
 EOF

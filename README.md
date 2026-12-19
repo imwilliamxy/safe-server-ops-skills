@@ -40,6 +40,8 @@ cargo build --release
 ./target/release/ops-approve --help
 ```
 
+On macOS with Docker, run `./tests/macos_launchd.sh` to test directory creation, privilege changes and error handling in disposable containers. The test leaves the installed service alone.
+
 ## Try it locally with one user
 
 ```bash
@@ -69,6 +71,8 @@ cargo build --release
 sudo ./deploy/0-bootstrap-macos.sh <username>
 sudo ./deploy/4-add-server.sh --import-ssh-login --key-mode ai
 ```
+
+For an existing installation, `sudo ./deploy/0-bootstrap-macos.sh --launchd-only` updates the single system plist and restarts `opsd`. The inline startup code uses macOS system Ruby at `/usr/bin/ruby`.
 
 ## Install the skill for other AI coding agents
 
